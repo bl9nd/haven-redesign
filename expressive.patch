@@ -1,0 +1,623 @@
+diff -ruN -x .git a/.github/workflows/build-apk.yml Hedon-Haven-0.6.9/.github/workflows/build-apk.yml
+--- a/.github/workflows/build-apk.yml	1970-01-01 00:00:00.000000000 +0000
++++ b/.github/workflows/build-apk.yml	2026-12-06 08:04:03.411825615 +0000
+@@ -0,0 +1,51 @@
++name: Build APK (fork)
++on:
++  workflow_dispatch:
++  push:
++    branches: [main, master]
++
++jobs:
++  build-android:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v7
++        with:
++          fetch-depth: 1
++
++      - uses: actions/setup-java@v6
++        with:
++          distribution: temurin
++          java-version: '21'
++
++      - uses: subosito/flutter-action@v2
++        with:
++          channel: stable
++
++      # Forks don't have the original project's private keystores,
++      # so create a throwaway one. APKs from this build are signed with it,
++      # meaning later builds only update over earlier ones if you keep the
++      # same key (store it as a repo secret if you want that).
++      - name: Create signing key
++        run: |
++          mkdir -p android/keystores
++          keytool -genkeypair -v -keystore "$GITHUB_WORKSPACE/android/keystores/fork.jks" \
++            -storepass forkpass -keypass forkpass -alias fork -keyalg RSA -keysize 2048 \
++            -validity 10000 -dname "CN=Haven Redesign"
++          cat > android/keystores/release.properties <<PROPS
++          keyAlias=fork
++          keyPassword=forkpass
++          storePassword=forkpass
++          storeFile=$GITHUB_WORKSPACE/android/keystores/fork.jks
++          PROPS
++          sed -i 's/^ *//' android/keystores/release.properties
++
++      - name: Build APKs
++        run: |
++          flutter pub get
++          flutter build apk --split-per-abi
++          flutter build apk
++
++      - uses: actions/upload-artifact@v7
++        with:
++          name: haven-redesign-apks
++          path: build/app/outputs/flutter-apk/*.apk
+diff -ruN -x .git a/lib/main.dart Hedon-Haven-0.6.9/lib/main.dart
+--- a/lib/main.dart	2026-11-27 18:59:47.000000000 +0000
++++ b/lib/main.dart	2026-12-06 07:58:01.809252954 +0000
+@@ -7,6 +7,7 @@
+ import 'package:flutter/services.dart';
+ import 'package:fvp/fvp.dart' as fvp;
+ import 'package:material_ui/material_ui.dart';
++import 'package:hedon_haven/ui/utils/expressive_theme.dart';
+ import 'package:receive_sharing_intent/receive_sharing_intent.dart';
+ import 'package:rhttp/rhttp.dart';
+ import 'package:secure_app_switcher/secure_app_switcher.dart';
+@@ -421,24 +422,14 @@
+             final isMobile = Platform.isAndroid || Platform.isIOS;
+             return MaterialApp(
+                 title: "Hedon Haven",
+-                theme: ThemeData(
+-                  // Disable click
+-                  splashFactory: isMobile
+-                      ? InkRipple.splashFactory
+-                      : NoSplash.splashFactory,
+-                  // Try to use system colors first and fallback to Green
+-                  colorScheme: lightColorScheme ??
+-                      ColorScheme.fromSwatch(primarySwatch: Colors.green),
+-                ),
+-                darkTheme: ThemeData(
+-                  splashFactory: isMobile
+-                      ? InkRipple.splashFactory
+-                      : NoSplash.splashFactory,
+-                  colorScheme: darkColorScheme ??
+-                      ColorScheme.fromSwatch(
+-                          primarySwatch: Colors.green,
+-                          brightness: Brightness.dark),
+-                ),
++                theme: buildExpressiveTheme(lightColorScheme, Brightness.light,
++                    splashFactory: isMobile
++                        ? InkRipple.splashFactory
++                        : NoSplash.splashFactory),
++                darkTheme: buildExpressiveTheme(darkColorScheme, Brightness.dark,
++                    splashFactory: isMobile
++                        ? InkRipple.splashFactory
++                        : NoSplash.splashFactory),
+                 themeMode: snapshot.data ?? ThemeMode.system,
+                 navigatorKey: materialAppKey,
+                 navigatorObservers: [navigatorPathObserver],
+diff -ruN -x .git a/lib/ui/utils/expressive_theme.dart Hedon-Haven-0.6.9/lib/ui/utils/expressive_theme.dart
+--- a/lib/ui/utils/expressive_theme.dart	1970-01-01 00:00:00.000000000 +0000
++++ b/lib/ui/utils/expressive_theme.dart	2026-12-06 07:58:05.373582886 +0000
+@@ -0,0 +1,210 @@
++// Material 3 Expressive theme for Hedon Haven.
++// Uses the dynamic (Material You) colors from main.dart, with a green fallback.
++import 'package:material_ui/material_ui.dart';
++import 'package:flutter/physics.dart';
++
++const _seed = Color(0xFF5BA33A); // green, matches the current app; fallback when no wallpaper colors exist
++
++ThemeData buildExpressiveTheme(ColorScheme? dynamicScheme, Brightness brightness,
++    {InteractiveInkFeatureFactory? splashFactory}) {
++  final scheme = dynamicScheme ??
++      ColorScheme.fromSeed(seedColor: _seed, brightness: brightness);
++
++  return ThemeData(
++    useMaterial3: true,
++    splashFactory: splashFactory,
++    colorScheme: scheme,
++    // True black in dark mode, like the current app (saves OLED battery).
++    scaffoldBackgroundColor:
++        brightness == Brightness.dark ? Colors.black : scheme.surface,
++
++    // Video player seek bar: thicker track, big round thumb.
++    sliderTheme: SliderThemeData(
++      trackHeight: 8,
++      activeTrackColor: scheme.primary,
++      inactiveTrackColor: scheme.surfaceContainerHighest,
++      thumbColor: scheme.primary,
++      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 10),
++      overlayShape: const RoundSliderOverlayShape(overlayRadius: 22),
++      trackShape: const RoundedRectSliderTrackShape(),
++    ),
++    // Player controls and top-bar icons sit in tonal circles.
++    iconButtonTheme: IconButtonThemeData(
++      style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
++    ),
++    // Comments sheet.
++    dividerTheme: const DividerThemeData(space: 1, thickness: 0),
++    textTheme: _expressiveText(
++      ThemeData(brightness: brightness, useMaterial3: true).textTheme,
++    ),
++
++    // Shapes: big, friendly corners.
++    cardTheme: CardThemeData(
++      elevation: 0,
++      color: scheme.surfaceContainerHigh,
++      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
++      clipBehavior: Clip.antiAlias,
++    ),
++    dialogTheme: DialogThemeData(
++      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(32)),
++    ),
++    bottomSheetTheme: BottomSheetThemeData(
++      backgroundColor: scheme.surfaceContainerLow,
++      showDragHandle: true,
++      shape: const RoundedRectangleBorder(
++        borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
++      ),
++    ),
++
++    // Buttons: taller, pill-shaped, bolder labels.
++    filledButtonTheme: FilledButtonThemeData(
++      style: FilledButton.styleFrom(
++        minimumSize: const Size(64, 56),
++        padding: const EdgeInsets.symmetric(horizontal: 28),
++        shape: const StadiumBorder(),
++        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
++      ),
++    ),
++    outlinedButtonTheme: OutlinedButtonThemeData(
++      style: OutlinedButton.styleFrom(
++        minimumSize: const Size(64, 56),
++        shape: const StadiumBorder(),
++        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
++      ),
++    ),
++    textButtonTheme: TextButtonThemeData(
++      style: TextButton.styleFrom(
++        minimumSize: const Size(64, 48),
++        shape: const StadiumBorder(),
++        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
++      ),
++    ),
++    floatingActionButtonTheme: FloatingActionButtonThemeData(
++      elevation: 0,
++      highlightElevation: 0,
++      backgroundColor: scheme.primaryContainer,
++      foregroundColor: scheme.onPrimaryContainer,
++      sizeConstraints: const BoxConstraints.tightFor(width: 64, height: 64),
++      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
++    ),
++
++    // Navigation: tall bar with a pill indicator.
++    navigationBarTheme: NavigationBarThemeData(
++      height: 80,
++      elevation: 0,
++      backgroundColor: scheme.surfaceContainer,
++      indicatorColor: scheme.secondaryContainer,
++      indicatorShape: const StadiumBorder(),
++      labelTextStyle: WidgetStateProperty.resolveWith((states) {
++        final selected = states.contains(WidgetState.selected);
++        return TextStyle(
++          fontSize: 12,
++          fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
++        );
++      }),
++    ),
++    appBarTheme: AppBarTheme(
++      centerTitle: false,
++      scrolledUnderElevation: 0,
++      backgroundColor: scheme.surface,
++      titleTextStyle: TextStyle(
++        fontSize: 24,
++        fontWeight: FontWeight.w800,
++        color: scheme.onSurface,
++      ),
++    ),
++
++    // Inputs and chips.
++    inputDecorationTheme: InputDecorationTheme(
++      filled: true,
++      fillColor: scheme.surfaceContainerHighest,
++      border: OutlineInputBorder(
++        borderRadius: BorderRadius.circular(28),
++        borderSide: BorderSide.none,
++      ),
++      contentPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
++    ),
++    searchBarTheme: SearchBarThemeData(
++      elevation: const WidgetStatePropertyAll(0),
++      backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHigh),
++      shape: const WidgetStatePropertyAll(StadiumBorder()),
++    ),
++    chipTheme: ChipThemeData(
++      shape: const StadiumBorder(),
++      side: BorderSide.none,
++      backgroundColor: scheme.surfaceContainerHigh,
++      selectedColor: scheme.secondaryContainer,
++    ),
++
++    // Progress: rounded, no track gap (the 2024 look).
++    progressIndicatorTheme: const ProgressIndicatorThemeData(
++      year2023: false,
++      strokeCap: StrokeCap.round,
++    ),
++
++    // Motion: Android-style fade-forward transitions.
++    pageTransitionsTheme: const PageTransitionsTheme(
++      builders: {
++        TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
++        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
++      },
++    ),
++  );
++}
++
++TextTheme _expressiveText(TextTheme base) {
++  TextStyle? w(TextStyle? s, FontWeight weight) => s?.copyWith(fontWeight: weight);
++  return base.copyWith(
++    displayLarge: w(base.displayLarge, FontWeight.w800),
++    displayMedium: w(base.displayMedium, FontWeight.w800),
++    displaySmall: w(base.displaySmall, FontWeight.w800),
++    headlineLarge: w(base.headlineLarge, FontWeight.w800),
++    headlineMedium: w(base.headlineMedium, FontWeight.w700),
++    headlineSmall: w(base.headlineSmall, FontWeight.w700),
++    titleLarge: w(base.titleLarge, FontWeight.w700),
++    titleMedium: w(base.titleMedium, FontWeight.w700),
++    labelLarge: w(base.labelLarge, FontWeight.w700),
++  );
++}
++
++/// Springy press feedback. Wrap any tappable card or button.
++class SpringPress extends StatefulWidget {
++  const SpringPress({super.key, required this.child, this.onTap});
++
++  final Widget child;
++  final VoidCallback? onTap;
++
++  @override
++  State<SpringPress> createState() => _SpringPressState();
++}
++
++class _SpringPressState extends State<SpringPress>
++    with SingleTickerProviderStateMixin {
++  static const _spring = SpringDescription(mass: 1, stiffness: 500, damping: 18);
++  late final AnimationController _c =
++      AnimationController.unbounded(vsync: this, value: 1);
++
++  void _animateTo(double target) =>
++      _c.animateWith(SpringSimulation(_spring, _c.value, target, 0));
++
++  @override
++  void dispose() {
++    _c.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    return GestureDetector(
++      onTapDown: (_) => _animateTo(0.94),
++      onTapUp: (_) => _animateTo(1),
++      onTapCancel: () => _animateTo(1),
++      onTap: widget.onTap,
++      child: AnimatedBuilder(
++        animation: _c,
++        builder: (_, child) => Transform.scale(scale: _c.value, child: child),
++        child: widget.child,
++      ),
++    );
++  }
++}
+diff -ruN -x .git a/lib/ui/widgets/expressive_widgets.dart Hedon-Haven-0.6.9/lib/ui/widgets/expressive_widgets.dart
+--- a/lib/ui/widgets/expressive_widgets.dart	1970-01-01 00:00:00.000000000 +0000
++++ b/lib/ui/widgets/expressive_widgets.dart	2026-12-06 07:58:01.753421701 +0000
+@@ -0,0 +1,306 @@
++// Expressive versions of the three screens you sent:
++// home feed card, video page header, and comments sheet.
++// Pair with expressive_theme.dart (uses SpringPress from there).
++import 'package:material_ui/material_ui.dart';
++
++import 'package:hedon_haven/ui/utils/expressive_theme.dart';
++
++/// Home feed / related videos card.
++class ExpressiveVideoCard extends StatelessWidget {
++  const ExpressiveVideoCard({
++    super.key,
++    required this.thumbnail,
++    required this.title,
++    required this.author,
++    required this.views,
++    required this.rating,
++    required this.quality,
++    required this.duration,
++    this.verified = false,
++    this.progress,
++    this.onTap,
++  });
++
++  final ImageProvider thumbnail;
++  final String title, author, views, rating, quality, duration;
++  final bool verified;
++  final double? progress; // 0..1 watch-history bar
++  final VoidCallback? onTap;
++
++  @override
++  Widget build(BuildContext context) {
++    final cs = Theme.of(context).colorScheme;
++    final tt = Theme.of(context).textTheme;
++
++    Widget badge(String text) => Container(
++          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
++          decoration: ShapeDecoration(
++            color: Colors.black.withValues(alpha: 0.65),
++            shape: const StadiumBorder(),
++          ),
++          child: Text(text,
++              style: tt.labelMedium
++                  ?.copyWith(color: Colors.white, fontWeight: FontWeight.w700)),
++        );
++
++    return SpringPress(
++      onTap: onTap,
++      child: Padding(
++        padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            ClipRRect(
++              borderRadius: BorderRadius.circular(28),
++              child: AspectRatio(
++                aspectRatio: 16 / 9,
++                child: Stack(
++                  fit: StackFit.expand,
++                  children: [
++                    Image(image: thumbnail, fit: BoxFit.cover),
++                    Positioned(top: 10, right: 10, child: badge(quality)),
++                    Positioned(bottom: 10, right: 10, child: badge(duration)),
++                    if (progress != null)
++                      Positioned(
++                        left: 0,
++                        right: 0,
++                        bottom: 0,
++                        child: LinearProgressIndicator(
++                          value: progress,
++                          minHeight: 6,
++                          backgroundColor: Colors.black54,
++                        ),
++                      ),
++                  ],
++                ),
++              ),
++            ),
++            Padding(
++              padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
++              child: Row(
++                crossAxisAlignment: CrossAxisAlignment.start,
++                children: [
++                  CircleAvatar(
++                    radius: 20,
++                    backgroundColor: cs.secondaryContainer,
++                    child: Icon(Icons.person, color: cs.onSecondaryContainer),
++                  ),
++                  const SizedBox(width: 12),
++                  Expanded(
++                    child: Column(
++                      crossAxisAlignment: CrossAxisAlignment.start,
++                      children: [
++                        Text(title,
++                            maxLines: 2,
++                            overflow: TextOverflow.ellipsis,
++                            style: tt.titleMedium?.copyWith(color: cs.primary)),
++                        const SizedBox(height: 4),
++                        Row(children: [
++                          Flexible(
++                            child: Text(author,
++                                overflow: TextOverflow.ellipsis,
++                                style: tt.bodyMedium
++                                    ?.copyWith(color: cs.onSurfaceVariant)),
++                          ),
++                          if (verified) ...[
++                            const SizedBox(width: 4),
++                            Icon(Icons.verified, size: 16, color: cs.tertiary),
++                          ],
++                        ]),
++                        const SizedBox(height: 8),
++                        // Stats as small pills instead of "0 👁 | 50% 👍" text.
++                        Wrap(spacing: 8, children: [
++                          _StatChip(icon: Icons.visibility, label: views),
++                          _StatChip(icon: Icons.thumb_up, label: rating),
++                        ]),
++                      ],
++                    ),
++                  ),
++                ],
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _StatChip extends StatelessWidget {
++  const _StatChip({required this.icon, required this.label});
++  final IconData icon;
++  final String label;
++
++  @override
++  Widget build(BuildContext context) {
++    final cs = Theme.of(context).colorScheme;
++    return Container(
++      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
++      decoration: ShapeDecoration(
++        color: cs.surfaceContainerHigh,
++        shape: const StadiumBorder(),
++      ),
++      child: Row(mainAxisSize: MainAxisSize.min, children: [
++        Icon(icon, size: 14, color: cs.onSurfaceVariant),
++        const SizedBox(width: 6),
++        Text(label, style: Theme.of(context).textTheme.labelMedium),
++      ]),
++    );
++  }
++}
++
++/// Video page: like / dislike as a connected two-segment button
++/// (the Expressive "connected button group" look), plus a big Comments button.
++class LikeDislikeGroup extends StatelessWidget {
++  const LikeDislikeGroup({
++    super.key,
++    required this.likes,
++    required this.dislikes,
++    this.onLike,
++    this.onDislike,
++  });
++
++  final String likes, dislikes;
++  final VoidCallback? onLike, onDislike;
++
++  @override
++  Widget build(BuildContext context) {
++    const outer = Radius.circular(28);
++    const inner = Radius.circular(8);
++    FilledButton seg(IconData i, String t, VoidCallback? f, BorderRadius r) =>
++        FilledButton.tonalIcon(
++          onPressed: f,
++          icon: Icon(i),
++          label: Text(t),
++          style: FilledButton.styleFrom(
++            shape: RoundedRectangleBorder(borderRadius: r),
++          ),
++        );
++    return Row(mainAxisSize: MainAxisSize.min, children: [
++      seg(Icons.thumb_up, likes, onLike,
++          const BorderRadius.horizontal(left: outer, right: inner)),
++      const SizedBox(width: 2),
++      seg(Icons.thumb_down, dislikes, onDislike,
++          const BorderRadius.horizontal(left: inner, right: outer)),
++    ]);
++  }
++}
++
++class CommentsButton extends StatelessWidget {
++  const CommentsButton({super.key, required this.onPressed});
++  final VoidCallback onPressed;
++
++  @override
++  Widget build(BuildContext context) => Padding(
++        padding: const EdgeInsets.symmetric(horizontal: 16),
++        child: FilledButton.icon(
++          onPressed: onPressed,
++          icon: const Icon(Icons.chat_bubble_outline),
++          label: const Text('Comments'),
++          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(60)),
++        ),
++      );
++}
++
++/// One row in the comments sheet.
++class ExpressiveCommentTile extends StatelessWidget {
++  const ExpressiveCommentTile({
++    super.key,
++    required this.author,
++    required this.age,
++    required this.text,
++    required this.likes,
++    this.dislikes,
++    this.replies,
++    this.hidden = false,
++    this.avatar,
++  });
++
++  final String author, age, text, likes;
++  final String? dislikes;
++  final int? replies;
++  final bool hidden;
++  final ImageProvider? avatar;
++
++  @override
++  Widget build(BuildContext context) {
++    final cs = Theme.of(context).colorScheme;
++    final tt = Theme.of(context).textTheme;
++    return Padding(
++      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
++      child: Row(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          CircleAvatar(
++            radius: 22,
++            backgroundColor: cs.secondaryContainer,
++            backgroundImage: avatar,
++          ),
++          const SizedBox(width: 14),
++          Expanded(
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text.rich(TextSpan(children: [
++                  if (hidden)
++                    TextSpan(
++                        text: '(hidden comment) ',
++                        style: TextStyle(color: cs.error)),
++                  TextSpan(
++                      text: '$author  •  $age',
++                      style: TextStyle(
++                          color: hidden ? cs.error : cs.onSurfaceVariant)),
++                ]), style: tt.labelLarge),
++                const SizedBox(height: 4),
++                Text(text, style: tt.bodyLarge),
++                const SizedBox(height: 8),
++                Wrap(spacing: 8, children: [
++                  _StatChip(icon: Icons.thumb_up, label: likes),
++                  if (dislikes != null)
++                    _StatChip(icon: Icons.thumb_down, label: dislikes!),
++                  if (replies != null)
++                    _StatChip(icon: Icons.chat_bubble, label: '$replies'),
++                ]),
++              ],
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++}
++
++/// Comments sheet. Call: showCommentsSheet(context, comments: [...])
++Future<void> showCommentsSheet(BuildContext context,
++    {required List<Widget> comments}) {
++  return showModalBottomSheet<void>(
++    context: context,
++    isScrollControlled: true,
++    useSafeArea: true,
++    builder: (ctx) => DraggableScrollableSheet(
++      expand: false,
++      initialChildSize: 0.8,
++      maxChildSize: 0.95,
++      builder: (_, controller) => Column(children: [
++        Padding(
++          padding: const EdgeInsets.fromLTRB(24, 0, 12, 8),
++          child: Row(children: [
++            Expanded(
++              child: Text('Comments (${comments.length})',
++                  style: Theme.of(ctx).textTheme.headlineSmall),
++            ),
++            IconButton.filledTonal(
++                onPressed: () {}, icon: const Icon(Icons.filter_list)),
++            const SizedBox(width: 4),
++            IconButton.filledTonal(
++                onPressed: () => Navigator.pop(ctx),
++                icon: const Icon(Icons.close)),
++          ]),
++        ),
++        Expanded(
++          child: ListView(controller: controller, children: comments),
++        ),
++      ]),
++    ),
++  );
++}
